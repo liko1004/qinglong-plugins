@@ -206,7 +206,6 @@ def notify(title, content):
     # QLAPI 由青龙注入在 builtins，不在模块 globals
     qlapi = getattr(builtins, "QLAPI", None) or globals().get("QLAPI")
     if qlapi is None:
-        print("[通知] 未配置白虎通知变量，也没有青龙 QLAPI，已跳过推送")
         return
     for fn in ("systemNotify", "notify"):
         f = getattr(qlapi, fn, None)
@@ -225,12 +224,15 @@ def notify(title, content):
 
 
 def body_lines(username, traffic, got=None, streak=None):
-    return [
+    lines = [
         "【用户名：%s】" % username,
         "【可用流量：%s】" % (human(traffic) if traffic is not None else "未知"),
-        "【获得：%s】" % (human(got) if got else "未知"),
-        "【连续签到：%s 天】" % (streak if streak not in (None, "") else "未知"),
     ]
+    # 已签到或站点没返回奖励量时整行省略，不写「未知」
+    if got:
+        lines.append("【获得：%s】" % human(got))
+    lines.append("【连续签到：%s 天】" % (streak if streak not in (None, "") else "未知"))
+    return lines
 
 
 def login(email, password):

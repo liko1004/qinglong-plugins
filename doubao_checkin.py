@@ -240,7 +240,6 @@ def notify(title, content):
     # QLAPI 由青龙注入在 builtins，不在模块 globals
     qlapi = getattr(builtins, "QLAPI", None) or globals().get("QLAPI")
     if qlapi is None:
-        print("[通知] 未配置白虎通知变量，也没有青龙 QLAPI，已跳过推送")
         return
     for fn in ("systemNotify", "notify"):
         f = getattr(qlapi, fn, None)
