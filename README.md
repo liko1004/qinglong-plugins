@@ -1,6 +1,6 @@
 # qinglong-plugins
 
-青龙面板自用签到脚本，共 7 个，默认每天早上 7:50~7:58 各错开一分钟执行（写在文件头部，青龙订阅时会自动建任务）。
+自用签到脚本，共 7 个，适配 **白虎面板**（[baihu-panel](https://github.com/engigu/baihu-panel)），同时兼容青龙。
 
 ## 脚本一览
 
@@ -14,9 +14,38 @@
 | `hyperdown_checkin.py` | hyperdown.net | 每日签到领流量 | `HYPERDOWN_COOKIE` |
 | `doubao_checkin.py` | www.doubao.com | 天天领额度签到 | `DOUBAO_COOKIE` |
 
-## 定时与任务名
+## 接白虎面板
 
-每个脚本头部声明了 `cron` 和任务名，青龙订阅同步时按声明自动建任务：
+**在面板 UI 里建最省事**：「定时任务 → 新建任务」，执行位置选本地，类型选 **仓库同步**，填：
+
+```
+https://github.com/liko1004/qinglong-plugins.git
+```
+
+保存后同步一次，白虎会扫每个脚本**头部前 15 行**的注释：
+
+| 注释 | 作用 | 本仓库的写法 |
+|---|---|---|
+| `new Env('任务名')` | 任务名 | `任务名：new Env('豆包签到')` |
+| `cron: 58 7 * * *` | 定时（5 位会自动补成 6 位秒级） | 每个脚本第 5 行 |
+| 都抓不到时 | 回退用第一行注释或文件名 | —— |
+
+两个前提条件：
+
+1. 仓库同步任务的 **「自动添加任务」** 开关必须打开（对应 `auto_add_cron`），否则只拉文件、不建任务；
+2. 任务执行命令由扩展名推断：`.py` → `python xxx.py`，`.js` → `node xxx.js`。容器里若只有 `python3` 没有 `python`，去任务里把命令改成 `python3 doubao_checkin.py` 这种。
+
+> CLI 单独跑 `baihu reposync` 只同步文件、不注册任务（要带 `--task-id` 才走注册逻辑），日常用 UI 就行。
+
+白虎不解析脚本里的环境变量名，`DOUBAO_COOKIE` 这些仍要在「环境变量 / 机密」里手动建。
+
+## 接青龙面板
+
+订阅管理里填同一个地址即可，任务名和 cron 的解析规则与上面一致。
+
+两边有一点差别：青龙不会更新已建任务的名称和周期，改了声明要**删掉旧任务再同步**；白虎按脚本路径做 upsert，名字和 cron 会跟着仓库更新。
+
+## 定时与任务名
 
 | 脚本 | 任务名 | 定时 |
 |---|---|---|
@@ -28,16 +57,36 @@
 | `hyperdown_checkin.py` | Hyperdown签到 | 每天 07:55 |
 | `doubao_checkin.py` | 豆包签到 | 每天 07:58 |
 
-任务名写在注释里的 `任务名：new Env('xxx')` 行（仅供青龙解析，不会执行）。没有这行声明，旧版面板会抓脚本里第一个含 `name:` 的行当任务名——`xianyushop.js` 就曾因为 `username:` 里藏着 `name:` 被命名成一段代码。
+cron 按容器时区解释，容器若是 UTC 会差 8 小时，记得 `TZ=Asia/Shanghai`。
 
-两点注意：
+## 依赖
 
-- cron 按容器时区解释，容器若是 UTC 会差 8 小时，需设置 `TZ=Asia/Shanghai`；
-- 青龙不会更新已建任务的名称和周期，改了声明后要**删掉旧任务再同步订阅**（或手动改名/改 cron）才生效。
+纯 HTTP 的脚本只需要语言本体和个别 pip 包：
+
+| 脚本 | 需要 |
+|---|---|
+| `hyperdown_checkin.py` | `pynacl` |
+| `doubao_checkin.py` | `playwright` + Chromium（约 150MB） |
+| 其余 | 无第三方依赖 |
+
+白虎的装法：「语言依赖」页确认 Python 3 / Node 已就绪 →「依赖管理」里给对应语言装 `pynacl`、`playwright`。Chromium 得进「终端命令」执行：
+
+```bash
+playwright install chromium
+playwright install-deps chromium
+```
+
+下载慢就套镜像：
+
+```bash
+PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright playwright install chromium
+```
+
+青龙同样的命令，进容器 `docker exec -it ql bash` 执行即可。
 
 ## Cookie 怎么拿（控制台一行命令）
 
-绝大多数站点的套路都一样：浏览器登录后按 `F12`，切到 **Console（控制台）**，粘一行命令回车，把输出整段复制到青龙环境变量里。
+绝大多数站点的套路都一样：浏览器登录后按 `F12`，切到 **Console（控制台）**，粘一行命令回车，把输出整段复制到面板的环境变量/机密里。
 
 通用命令，绝大多数站点直接可用：
 
@@ -45,7 +94,7 @@
 document.cookie
 ```
 
-输出形如 `c_secure_uid=xxxx; c_secure_pass=yyyy; c_secure_ssl=zzzz`，**整行照抄**就是环境变量的值。
+输出形如 `c_secure_uid=xxxx; c_secure_pass=yyyy; c_secure_ssl=zzzz`，**整行照抄**就是变量的值。
 
 嫌手动选文字麻烦，就在前面套一层 `copy()`，回车后已经进剪贴板了：
 
@@ -115,7 +164,13 @@ copy(localStorage.getItem('api_refresh_token'))
 
 令牌已进剪贴板，**复制完立刻关掉这个标签页**——页面自动续期会把这条值轮换掉，标签页留着就会失效。
 
-令牌是轮换式的，脚本会把续期后的新值写进 `/ql/data/token/xianyushop-token.json`，下次优先读存档。存档目录不可写时脚本会直接中止（否则等于把令牌烧掉）。
+令牌是轮换式的，脚本会把续期后的新值存盘，下次优先读存档。存档路径按顺序取：
+
+1. 环境变量 `XIANYU_TOKEN_FILE` 指定的路径；
+2. 青龙：`$QL_DIR/data/token/xianyushop-token.json`；
+3. 白虎等非青龙面板：脚本同目录下的 `xianyushop-token.json`。
+
+路径不可写时脚本会直接中止（否则等于把令牌烧掉），此时设 `XIANYU_TOKEN_FILE` 指到一个可写目录。
 
 ### hyperdown_checkin.py —— `HYPERDOWN_COOKIE`
 
@@ -125,7 +180,7 @@ copy(localStorage.getItem('api_refresh_token'))
 账号,密码
 ```
 
-依赖 `pynacl`，青龙「依赖管理」里新建一个 Python3 依赖填 `pynacl`，或在容器内 `pip3 install pynacl`。
+依赖 `pynacl`，见上面「依赖」一节。
 
 ### doubao_checkin.py —— `DOUBAO_COOKIE`
 
@@ -137,15 +192,7 @@ copy(localStorage.getItem('api_refresh_token'))
 
 值形如 `sessionid=xxxx; sessionid_ss=yyyy`，多余字段留着无妨，脚本只取登录态。
 
-这个脚本要走浏览器，依赖比其他的重，容器里得先装 Chromium：
-
-```bash
-pip3 install playwright
-playwright install chromium
-playwright install-deps chromium
-```
-
-`install chromium` 约 150MB，`install-deps` 需要容器能装系统包。脚本已自带 `--no-sandbox` 与 `--disable-dev-shm-usage`，root 容器直接能跑。
+这个脚本要走浏览器，依赖比其他的重，见上面「依赖」一节。脚本已自带 `--no-sandbox` 与 `--disable-dev-shm-usage`，root 容器直接能跑。
 
 可选变量：
 
@@ -176,18 +223,7 @@ DOUBAO_COOKIE        = sessionid=aaa; sessionid_ss=bbb&sessionid=ccc; sessionid_
 
 ## 通知
 
-推送走青龙面板「系统设置 → 通知配置」，先在面板里启用并测试一个渠道。标题形如 `PTtime 【签到成功】`，正文每行一个 `【键：值】`：
-
-```
-【用户名：demo】
-【魔力值：1234.5】
-【获得：5 魔力值】
-【连续签到：3 天】
-```
-
-站点页面上没有的字段会整行省略，不写「未知」。
-
-豆包没有用户名这类展示字段，正文是这四行：
+脚本自己排版并推送，标题形如 `豆包 【签到成功】`，正文每行一个全角 `【键：值】`：
 
 ```
 【奖励：200 额度】
@@ -196,8 +232,28 @@ DOUBAO_COOKIE        = sessionid=aaa; sessionid_ss=bbb&sessionid=ccc; sessionid_
 【连续签到：2 天】
 ```
 
-当天已经签过的号，标题直接是 `豆包 【已签到】`，正文只报状态与累计，不会重复提交。
+### 白虎面板
+
+两种路子，本仓库默认走第二种：
+
+**① 任务绑定通知（零代码）** ——「定时任务 → 编辑 → 通知配置」，勾选「成功时 / 失败时」，开「附带日志」。省事，但正文是原始日志而不是上面的排版。
+
+**② 脚本调用（保留排版）** —— 需要三个变量：
+
+| 变量 | 在哪拿 |
+|---|---|
+| `BHPKG_NOTIFY_TOKEN` | 「消息推送 → 脚本调用说明」页可复制 |
+| `BHPKG_NOTIFY_CHANNEL` | 「消息推送 → 渠道列表」里每个渠道的 ID |
+| `BHPKG_NOTIFY_URL` | 可选，默认 `http://localhost:8052/api/v1/notify/send`；改过 `BH_SERVER_PORT` 才需要填 |
+
+脚本直接 POST 到上面这个接口，**不需要** `baihu builtininstall` 装助手库。三个变量没配全就只打印日志、不推送。
+
+### 青龙面板
+
+「系统设置 → 通知配置」启用并测试一个渠道即可，脚本自动走 `QLAPI`。
+
+两边都没配时，日志里会提示「已跳过推送」，退出状态不受影响。
 
 ## 安全
 
-Cookie、token、账号密码只放在青龙的环境变量里，不要写进脚本，也不要提交到仓库（`.gitignore` 已屏蔽 `cookie*`、`*.token`、`.env` 等文件）。
+Cookie、token、账号密码只放在面板的环境变量/机密里，不要写进脚本，也不要提交到仓库（`.gitignore` 已屏蔽 `cookie*`、`ck*`、`*.token`、`xianyushop-token.json` 等文件）。

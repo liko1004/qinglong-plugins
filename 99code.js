@@ -1,5 +1,5 @@
 /**
- * 99code —— gpt.api456.me 每日公益额度签到（青龙面板）
+ * 99code —— gpt.api456.me 每日公益额度签到（白虎面板，兼容青龙）
  * 任务名：new Env('99code签到')
  *
  * cron: 53 7 * * *
@@ -83,9 +83,62 @@ function pick(text, re, def = '') {
   return m ? (m[1] !== undefined ? m[1] : m[0]) : def;
 }
 
+// 白虎面板推送：读 BHPKG_NOTIFY_TOKEN / BHPKG_NOTIFY_CHANNEL（可选 BHPKG_NOTIFY_URL）。
+// 两个必需变量都没配就返回 false，交给下面的青龙 QLAPI 兜底，双面板共用同一份脚本。
+function baihuNotify(title, content) {
+  const token = process.env.BHPKG_NOTIFY_TOKEN;
+  const channel = process.env.BHPKG_NOTIFY_CHANNEL;
+  if (!token || !channel) return Promise.resolve(false);
+
+  const raw = process.env.BHPKG_NOTIFY_URL || 'http://localhost:8052/api/v1/notify/send';
+  let u;
+  try {
+    u = new (require('url').URL)(raw);
+  } catch (e) {
+    console.log('[通知] BHPKG_NOTIFY_URL 无效：' + raw);
+    return Promise.resolve(false);
+  }
+  const body = JSON.stringify({ channel_id: channel, title, content });
+  const lib = u.protocol === 'https:' ? require('https') : require('http');
+
+  return new Promise((resolve) => {
+    const req = lib.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'notify-token': token,
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, (res) => {
+      let out = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { out += c; });
+      res.on('end', () => {
+        let js = null;
+        try { js = JSON.parse(out); } catch (e) { /* 非 JSON 只看状态码 */ }
+        const ok = res.statusCode >= 200 && res.statusCode < 300
+          && (!js || js.code === undefined || js.code === 200);
+        if (!ok) console.log('[通知] 白虎推送失败：' + (out.slice(0, 200) || 'HTTP ' + res.statusCode));
+        resolve(ok);
+      });
+    });
+    req.on('error', (e) => {
+      console.log('[通知] 白虎推送异常：' + e.message);
+      resolve(false);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
 async function notify(title, content) {
   content = String(content == null ? '' : content);
   console.log(`\n===== ${title} =====\n${content}`);
+
+  if (await baihuNotify(title, content)) return;
 
   const QL = (typeof QLAPI !== 'undefined' && QLAPI) || globalThis.QLAPI;
   if (QL) {
@@ -94,14 +147,14 @@ async function notify(title, content) {
       try {
         const r = await QL[fn]({ title, content });
         if (!r || r.code === undefined || r.code === 200) return;
-        console.log(`[通知] 推送失败(code=${r.code})：${r.message || '未知原因'} —— 请到青龙「系统设置 → 通知配置」启用并测试一个渠道`);
+        console.log(`[通知] 推送失败(code=${r.code})：${r.message || '未知原因'} —— 请到面板的通知配置里启用并测试一个渠道`);
         return;
       } catch (e) {
         console.log('[通知] 推送异常：' + e.message);
       }
     }
   }
-  console.log('[通知] 未检测到青龙 QLAPI，已跳过推送');
+  console.log('[通知] 未配置白虎通知变量，也没有青龙 QLAPI，已跳过推送');
 }
 
 function baseHeaders(cookie, uid) {
@@ -164,7 +217,7 @@ async function runOne(idx, cookie, uid) {
 async function main() {
   if (!ACCOUNTS.length) {
     await notify(SITE_NAME + ' 【配置缺失】',
-      '请先在青龙环境变量配置 CODE99_COOKIE，格式：UID=<用户ID>,session=<会话值>\n'
+      '请先在面板「环境变量」里配置 CODE99_COOKIE，格式：UID=<用户ID>,session=<会话值>\n'
       + '例：CODE99_COOKIE="UID=7417,session=MTc5NDYzNDgzN3x..."');
     return;
   }

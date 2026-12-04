@@ -1,5 +1,5 @@
 /**
- * 闲鱼接口 API 每日签到（青龙面板）
+ * 闲鱼接口 API 每日签到（白虎面板，兼容青龙）
  * 任务名：new Env('闲鱼接口API签到')
  *
  * cron: 54 7 * * *
@@ -20,7 +20,11 @@ const zlib = require('zlib');
 
 const BASE = 'https://api.xianyushop.shop';
 const TOKENS = String(process.env.XIANYU_REFRESH_TOKEN || '').split('&').map(s => s.trim()).filter(Boolean);
-const STATE_FILE = path.join(process.env.QL_DIR || '/ql', 'data', 'token', 'xianyushop-token.json');
+// 存档路径：显式指定 > 青龙数据目录 > 脚本自身目录（白虎等非青龙面板走最后一级）
+const STATE_FILE = process.env.XIANYU_TOKEN_FILE
+  || (process.env.QL_DIR
+    ? path.join(process.env.QL_DIR, 'data', 'token', 'xianyushop-token.json')
+    : path.join(__dirname, 'xianyushop-token.json'));
 const TIMEOUT = 20000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -114,9 +118,62 @@ function accountKey(rt, idx) {
   return c && c.sub ? 'u' + c.sub : 'i' + idx;
 }
 
+// 白虎面板推送：读 BHPKG_NOTIFY_TOKEN / BHPKG_NOTIFY_CHANNEL（可选 BHPKG_NOTIFY_URL）。
+// 两个必需变量都没配就返回 false，交给下面的青龙 QLAPI 兜底，双面板共用同一份脚本。
+function baihuNotify(title, content) {
+  const token = process.env.BHPKG_NOTIFY_TOKEN;
+  const channel = process.env.BHPKG_NOTIFY_CHANNEL;
+  if (!token || !channel) return Promise.resolve(false);
+
+  const raw = process.env.BHPKG_NOTIFY_URL || 'http://localhost:8052/api/v1/notify/send';
+  let u;
+  try {
+    u = new (require('url').URL)(raw);
+  } catch (e) {
+    console.log('[通知] BHPKG_NOTIFY_URL 无效：' + raw);
+    return Promise.resolve(false);
+  }
+  const body = JSON.stringify({ channel_id: channel, title, content });
+  const lib = u.protocol === 'https:' ? require('https') : require('http');
+
+  return new Promise((resolve) => {
+    const req = lib.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'notify-token': token,
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, (res) => {
+      let out = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { out += c; });
+      res.on('end', () => {
+        let js = null;
+        try { js = JSON.parse(out); } catch (e) { /* 非 JSON 只看状态码 */ }
+        const ok = res.statusCode >= 200 && res.statusCode < 300
+          && (!js || js.code === undefined || js.code === 200);
+        if (!ok) console.log('[通知] 白虎推送失败：' + (out.slice(0, 200) || 'HTTP ' + res.statusCode));
+        resolve(ok);
+      });
+    });
+    req.on('error', (e) => {
+      console.log('[通知] 白虎推送异常：' + e.message);
+      resolve(false);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
 async function notify(title, content) {
   content = String(content == null ? '' : content);
   console.log(`\n===== ${title} =====\n${content}`);
+
+  if (await baihuNotify(title, content)) return;
 
   const QL = (typeof QLAPI !== 'undefined' && QLAPI) || globalThis.QLAPI;
   if (QL) {
@@ -125,14 +182,14 @@ async function notify(title, content) {
       try {
         const r = await QL[fn]({ title, content });
         if (!r || r.code === undefined || r.code === 200) return;
-        console.log(`[通知] 推送失败(code=${r.code})：${r.message || '未知原因'} —— 请到青龙「系统设置 → 通知配置」启用并测试一个渠道`);
+        console.log(`[通知] 推送失败(code=${r.code})：${r.message || '未知原因'} —— 请到面板的通知配置里启用并测试一个渠道`);
         return;
       } catch (e) {
         console.log('[通知] 推送异常：' + e.message);
       }
     }
   }
-  console.log('[通知] 未检测到青龙 QLAPI，已跳过推送');
+  console.log('[通知] 未配置白虎通知变量，也没有青龙 QLAPI，已跳过推送');
 }
 
 function isAuthFail(r) {
@@ -259,7 +316,7 @@ async function main() {
     await notify('闲鱼接口 API 【无法保存 token，已中止】',
       `存档路径不可写：${STATE_FILE}\n`
       + '续期会把 refresh_token 轮换掉，新值存不下来等于把这条永久烧掉。\n'
-      + '解决：修正该目录权限，或设置 QL_DIR 指向青龙数据目录。');
+      + '解决：修正该目录权限，或设置 XIANYU_TOKEN_FILE 指定可写路径。');
     return;
   }
 

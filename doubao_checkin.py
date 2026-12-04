@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-豆包「天天领额度」每日签到 —— 青龙面板
+豆包「天天领额度」每日签到 —— 白虎面板，兼容青龙
 任务名：new Env('豆包签到')
 
 cron: 58 7 * * *
@@ -10,8 +10,10 @@ cron: 58 7 * * *
       DOUBAO_SAMANTHA  UA 里 SamanthaDoubao 的版本号，默认 2.38.18
       DOUBAO_PC_VER    doubao_pc_version 参数，默认 5.76.34
       DOUBAO_DEBUG     设为 1 时把截图与结果 JSON 留在脚本目录
+通知：白虎 —— BHPKG_NOTIFY_TOKEN / BHPKG_NOTIFY_CHANNEL，在「消息推送 → 脚本调用」取；
+      青龙 —— 面板「系统设置 → 通知配置」启用渠道，脚本自动走 QLAPI。
 
-依赖：pip3 install playwright
+依赖：pip install playwright
       playwright install chromium
       playwright install-deps chromium
 
@@ -29,14 +31,15 @@ import json
 import os
 import re
 import sys
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
-    print("缺少依赖 playwright，请先执行：")
-    print("  pip3 install playwright")
+    print("缺少依赖 playwright，请先在面板容器里执行：")
+    print("  pip install playwright")
     print("  playwright install chromium")
     print("  playwright install-deps chromium")
     sys.exit(1)
@@ -192,14 +195,52 @@ def detail_qs(seed, samantha, pc_ver):
     })
 
 
+def baihu_notify(title, content):
+    """白虎面板「脚本调用」推送。
+
+    只认 BHPKG_NOTIFY_TOKEN / BHPKG_NOTIFY_CHANNEL 两个环境变量，不 import
+    baihu 助手库——省掉 baihu builtininstall，也不会因为缺库报错。变量没配
+    就返回 False，由调用方退回青龙 QLAPI，两个面板共用同一份脚本。
+    """
+    token = os.environ.get("BHPKG_NOTIFY_TOKEN", "").strip()
+    channel = os.environ.get("BHPKG_NOTIFY_CHANNEL", "").strip()
+    if not (token and channel):
+        return False
+
+    url = (os.environ.get("BHPKG_NOTIFY_URL", "").strip()
+           or "http://localhost:8052/api/v1/notify/send")
+    body = json.dumps({"channel_id": channel, "title": title,
+                       "content": content}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json", "notify-token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            status, raw = r.status, r.read().decode("utf-8", "replace")
+    except Exception as e:
+        print("[通知] 白虎推送异常：%s" % e)
+        return False
+
+    try:
+        js = json.loads(raw) if raw.strip().startswith("{") else {}
+    except ValueError:
+        js = {}
+    if status >= 300 or js.get("code", 200) != 200:
+        print("[通知] 白虎推送失败：%s" % (raw[:200] or "HTTP %s" % status))
+        return False
+    return True
+
+
 def notify(title, content):
     content = "" if content is None else str(content)
     print("\n===== %s =====\n%s" % (title, content))
 
+    if baihu_notify(title, content):
+        return
+
     # QLAPI 由青龙注入在 builtins，不在模块 globals
     qlapi = getattr(builtins, "QLAPI", None) or globals().get("QLAPI")
     if qlapi is None:
-        print("[通知] 未检测到青龙 QLAPI，已跳过推送")
+        print("[通知] 未配置白虎通知变量，也没有青龙 QLAPI，已跳过推送")
         return
     for fn in ("systemNotify", "notify"):
         f = getattr(qlapi, fn, None)
@@ -212,7 +253,7 @@ def notify(title, content):
             continue
         if not isinstance(res, dict) or res.get("code", 200) == 200:
             return
-        print("[通知] 推送失败(code=%s)：%s —— 请到青龙「系统设置 → 通知配置」启用并测试一个渠道"
+        print("[通知] 推送失败(code=%s)：%s —— 请到面板的通知配置里启用并测试一个渠道"
               % (res.get("code"), res.get("message") or "未知原因"))
         return
 
@@ -444,8 +485,8 @@ def main():
             browser.close()
     except Exception as e:
         notify(SITE + " 【环境异常】",
-               "浏览器启动失败：%s\n\n请在青龙容器里执行：\n"
-               "pip3 install playwright\n"
+               "浏览器启动失败：%s\n\n请在面板容器里执行：\n"
+               "pip install playwright\n"
                "playwright install chromium\n"
                "playwright install-deps chromium" % str(e).splitlines()[0][:200])
         return
