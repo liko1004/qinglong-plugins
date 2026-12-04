@@ -1,6 +1,6 @@
 # qinglong-plugins
 
-青龙面板自用签到脚本，共 6 个，默认每天早上 7:50~7:55 各错开一分钟执行（写在文件头部，青龙订阅时会自动建任务）。
+青龙面板自用签到脚本，共 7 个，默认每天早上 7:50~7:58 各错开一分钟执行（写在文件头部，青龙订阅时会自动建任务）。
 
 ## 脚本一览
 
@@ -12,6 +12,7 @@
 | `azusa.js` | azusa.wiki | 无签到，只保号 | `AZUSA_COOKIE` |
 | `xianyushop.js` | api.xianyushop.shop | 每日签到领余额 | `XIANYU_REFRESH_TOKEN` |
 | `hyperdown_checkin.py` | hyperdown.net | 每日签到领流量 | `HYPERDOWN_COOKIE` |
+| `doubao_checkin.py` | www.doubao.com | 天天领额度签到 | `DOUBAO_COOKIE` |
 
 ## 定时与任务名
 
@@ -25,6 +26,7 @@
 | `99code.js` | 99code签到 | 每天 07:53 |
 | `xianyushop.js` | 闲鱼接口API签到 | 每天 07:54 |
 | `hyperdown_checkin.py` | Hyperdown签到 | 每天 07:55 |
+| `doubao_checkin.py` | 豆包签到 | 每天 07:58 |
 
 任务名写在注释里的 `任务名：new Env('xxx')` 行（仅供青龙解析，不会执行）。没有这行声明，旧版面板会抓脚本里第一个含 `name:` 的行当任务名——`xianyushop.js` 就曾因为 `username:` 里藏着 `name:` 被命名成一段代码。
 
@@ -125,6 +127,34 @@ copy(localStorage.getItem('api_refresh_token'))
 
 依赖 `pynacl`，青龙「依赖管理」里新建一个 Python3 依赖填 `pynacl`，或在容器内 `pip3 install pynacl`。
 
+### doubao_checkin.py —— `DOUBAO_COOKIE`
+
+纯 Cookie，但**必须含 `sessionid`**，而它是 `HttpOnly`，控制台里 `document.cookie` 读不到。正确拿法：
+
+1. 在 `www.doubao.com` 登录，按 `F12` 切到 **Network**；
+2. 刷新页面，随便点开一条 `doubao.com` 的请求；
+3. **Request Headers → `Cookie:`** 整行复制，粘进环境变量。
+
+值形如 `sessionid=xxxx; sessionid_ss=yyyy`，多余字段留着无妨，脚本只取登录态。
+
+这个脚本要走浏览器，依赖比其他的重，容器里得先装 Chromium：
+
+```bash
+pip3 install playwright
+playwright install chromium
+playwright install-deps chromium
+```
+
+`install chromium` 约 150MB，`install-deps` 需要容器能装系统包。脚本已自带 `--no-sandbox` 与 `--disable-dev-shm-usage`，root 容器直接能跑。
+
+可选变量：
+
+- `DOUBAO_SAMANTHA` —— UA 里 `SamanthaDoubao/<版本>` 的版本号，默认 `2.38.18`。活动页靠这个标记判断是不是豆包电脑版，版本对不上会显示「该活动仅支持在豆包电脑版参与」，签到任务根本不出现。失败时优先照客户端「关于」里的版本号改。
+- `DOUBAO_PC_VER` —— `doubao_pc_version` 参数，默认 `5.76.34`，一般不用动。
+- `DOUBAO_DEBUG=1` —— 失败时把截图和结果 JSON 留在脚本目录，方便排查。
+
+> 它走的是浏览器路线：起一个无头 Chromium 载入官方活动页，签名由页面自己算，脚本只用原生鼠标事件点一次「立即签到」。**纯 HTTP 请求一定失败**——服务端要验 Client Hints 自洽与事件可信度（`isTrusted`），缺任一项都回 `710010702`。也正因为如此，脚本**不重试**，重复点击只会加重风控。
+
 ## 多账号怎么配
 
 统一规则：**同一个环境变量里用 `&` 分隔**，脚本按顺序逐个执行（串行，不并发）。
@@ -136,11 +166,12 @@ AZUSA_COOKIE    = cookie1&cookie2
 CODE99_COOKIE   = UID=1,session=aaa&UID=2,session=bbb
 XIANYU_REFRESH_TOKEN = token1&token2
 HYPERDOWN_COOKIE     = a@x.com,pw1&b@x.com,pw2
+DOUBAO_COOKIE        = sessionid=aaa; sessionid_ss=bbb&sessionid=ccc; sessionid_ss=ddd
 ```
 
 注意两点：
 
-- Cookie 内部用 `;` 分隔各项，本身不含 `&`，所以用 `&` 拆分是安全的；
+- Cookie 内部用 `;` 分隔各项，本身不含 `&`，所以用 `&` 拆分是安全的（豆包同理，`sessionid` 是纯十六进制）；
 - 多账号时通知正文会按 `[账号1]`、`[账号2]` 分块，方便看哪个号出了问题。
 
 ## 通知
@@ -155,6 +186,17 @@ HYPERDOWN_COOKIE     = a@x.com,pw1&b@x.com,pw2
 ```
 
 站点页面上没有的字段会整行省略，不写「未知」。
+
+豆包没有用户名这类展示字段，正文是这四行：
+
+```
+【奖励：200 额度】
+【签到日期：2026-12-05】
+【累计：3100 额度】
+【连续签到：2 天】
+```
+
+当天已经签过的号，标题直接是 `豆包 【已签到】`，正文只报状态与累计，不会重复提交。
 
 ## 安全
 
