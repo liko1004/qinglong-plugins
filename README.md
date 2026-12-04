@@ -72,15 +72,23 @@ cron 按容器时区解释，容器若是 UTC 会差 8 小时，记得 `TZ=Asia/
 白虎的装法：「语言依赖」页确认 Python 3 / Node 已就绪 →「依赖管理」里给对应语言装 `pynacl`、`playwright`。Chromium 得进「终端命令」执行：
 
 ```bash
-playwright install chromium
-playwright install-deps chromium
+# 白虎基础镜像是 debian bookworm-slim，缺 libatomic1，不装这步下面两条都会报
+# "error while loading shared libraries: libatomic.so.1"
+apt-get update && apt-get install -y libatomic1
+
+python -m playwright install chromium
+python -m playwright install-deps chromium
 ```
+
+**一定要用 `python -m playwright`，不要直接敲 `playwright`。** 白虎的 Python 由 mise 托管在 `/opt/mise-base`，pip 装出来的 `playwright` 可执行文件落在解释器自己的 `bin` 目录里，不在 PATH 上，直接敲会报 `playwright: command not found`。`python -m playwright` 走的是同一份包，一定能找到。
 
 下载慢就套镜像：
 
 ```bash
-PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright playwright install chromium
+PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright python -m playwright install chromium
 ```
+
+浏览器默认落在 `~/.cache/ms-playwright`（容器内即 `/root/.cache/ms-playwright`）。容器重建会丢，想跟着数据卷持久化就在安装和执行两边都设 `PLAYWRIGHT_BROWSERS_PATH=/app/data/ms-playwright`。
 
 青龙同样的命令，进容器 `docker exec -it ql bash` 执行即可。
 
