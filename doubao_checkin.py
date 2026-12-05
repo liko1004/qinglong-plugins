@@ -24,6 +24,9 @@ cron: 58 7 * * *
   2. 注入 Cookie（域必须是 .doubao.com）；
   3. 用原生鼠标事件（move → down → up）点一次「立即签到」。
 任一条件不满足，领取接口都会回 710010702，即服务端判定「不可信用户事件」。
+
+导航（打开页面、回查）是只读动作，失败按 5/15/30 秒退避重试；领取只提交一次，
+失败不重试 —— 重复提交不解决问题，只会加重风控。
 """
 
 import builtins
@@ -31,6 +34,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -274,6 +278,52 @@ def save_debug(name, page, data):
 
 # ---------------------------------------------------------------- 单账号
 
+NAV_BACKOFF = (5, 15, 30)
+CLICK_LABELS = ("立即签到", "签到领额度")
+
+
+def goto_retry(page, url, who, label, timeout, backoff=NAV_BACKOFF,
+               wait_until="domcontentloaded"):
+    """打开页面失败时按退避重试。
+
+    只用于导航这类只读动作：重试不会发出领取请求，最多多拉几次活动页。
+    """
+    last = None
+    for i in range(len(backoff) + 1):
+        try:
+            page.goto(url, wait_until=wait_until, timeout=timeout)
+            return
+        except Exception as e:
+            last = e
+            if i >= len(backoff):
+                break
+            print("[%s] %s失败：%s —— %d 秒后重试（第 %d/%d 次）"
+                  % (who, label, str(e).splitlines()[0][:120],
+                     backoff[i], i + 1, len(backoff)))
+            time.sleep(backoff[i])
+    raise last
+
+
+def find_checkin_button(page):
+    """找唯一的签到按钮：先按按钮角色，再退回文本。
+
+    只接受唯一命中；命中多个说明页面结构变了，宁可报错也不猜着点。
+    返回 (locator 或 None, 探测明细)。
+    """
+    tried = []
+    for label in CLICK_LABELS:
+        for by in ("role", "text"):
+            loc = (page.get_by_role("button", name=label, exact=True)
+                   if by == "role" else page.get_by_text(label, exact=True))
+            n = loc.count()
+            tried.append({"label": label, "by": by, "count": n})
+            if n == 1:
+                return loc.first, tried
+            if n > 1:
+                return None, tried
+    return None, tried
+
+
 def run_one(browser, raw):
     ck = norm_cookie(raw)
     tag = seed_of(ck)
@@ -295,7 +345,7 @@ def run_one(browser, raw):
     print("[%s] 开始" % who)
     try:
         # 1) 读浏览器真实 UA 元数据，注入客户端指纹
-        page.goto(PROBE_URL, wait_until="domcontentloaded", timeout=60000)
+        goto_retry(page, PROBE_URL, who, "打开探测页", 60000, backoff=(5, 15))
         meta = page.evaluate(META_JS)
         if not meta:
             return {"status": "环境异常",
@@ -305,7 +355,7 @@ def run_one(browser, raw):
         apply_override(ctx, page, ua, md)
 
         # 2) 回读确认注入生效，不生效就没必要往下走
-        page.goto(PROBE_URL, wait_until="domcontentloaded", timeout=60000)
+        goto_retry(page, PROBE_URL, who, "回读探测页", 60000, backoff=(5, 15))
         chk = page.evaluate(META_JS) or {}
         got_ua = chk.get("ua", "")
         brands = json.dumps(chk.get("brands"), ensure_ascii=False)
@@ -316,7 +366,7 @@ def run_one(browser, raw):
 
         # 3) 注入 Cookie 并打开活动页
         ctx.add_cookies(cookie_list(ck))
-        page.goto(ACTIVITY_URL, wait_until="domcontentloaded", timeout=90000)
+        goto_retry(page, ACTIVITY_URL, who, "打开活动页", 90000)
         page.wait_for_timeout(6000)
 
         try:
@@ -377,14 +427,17 @@ def run_one(browser, raw):
             return {"status": "已签到", "body": lines(extra)}
 
         # 5) 原生鼠标事件点一次，不重试
-        btn = page.get_by_text("立即签到", exact=True)
-        n = btn.count()
-        if n != 1:
-            save_debug("button", page, {"count": n})
+        btn, tried = find_checkin_button(page)
+        if btn is None:
+            save_debug("button", page, {"tried": tried})
             return {"status": "领取失败",
-                    "err": "页面上「立即签到」按钮有 %d 个，不做猜测性点击。" % n}
+                    "err": "找不到唯一的「立即签到」按钮，不做猜测性点击。\n"
+                           "探测结果：%s"
+                           % "，".join("%s/%s=%d" % (t["label"],
+                                                     "按钮" if t["by"] == "role" else "文本",
+                                                     t["count"]) for t in tried)}
 
-        box = btn.first.bounding_box()
+        box = btn.bounding_box()
         if not box:
             return {"status": "领取失败", "err": "「立即签到」按钮没有可见区域。"}
         cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -419,8 +472,8 @@ def run_one(browser, raw):
             except Exception:
                 pass
 
-        # 6) 回查确认是否真到账
-        page.goto(ACTIVITY_URL, wait_until="domcontentloaded", timeout=90000)
+        # 6) 回查确认是否真到账（只读，可退避重试）
+        goto_retry(page, ACTIVITY_URL, who, "回查活动页", 90000, backoff=(5, 15))
         page.wait_for_timeout(4000)
         after = page.evaluate(DETAIL_JS, [qs, DETAIL_BODY]).get("json") or {}
         d2 = after.get("data") or {}
