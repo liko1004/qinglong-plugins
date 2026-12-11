@@ -27,7 +27,7 @@ https://github.com/liko1004/qinglong-plugins.git
 | 注释 | 作用 | 本仓库的写法 |
 |---|---|---|
 | `new Env('任务名')` | 任务名 | `任务名：new Env('豆包签到')` |
-| `cron: 58 7 * * *` | 定时（5 位会自动补成 6 位秒级） | 每个脚本第 5 行 |
+| `cron: 5 9 * * *` | 定时（5 位会自动补成 6 位秒级） | 脚本头部前 15 行内，本仓库在第 7 行 |
 | 都抓不到时 | 回退用第一行注释或文件名 | —— |
 
 三个前提条件：
@@ -72,7 +72,9 @@ https://github.com/liko1004/qinglong-plugins.git
 | `99code.js` | 99code签到 | 每天 07:53 |
 | `xianyushop.js` | 闲鱼接口API签到 | 每天 07:54 |
 | `hyperdown_checkin.py` | Hyperdown签到 | 每天 07:55 |
-| `doubao_checkin.py` | 豆包签到 | 每天 07:58 |
+| `doubao_checkin.py` | 豆包签到 | 每天 09:05 |
+
+豆包的 09:05 是刻意的：官方的当日任务 9 点后才算新的一天，凌晨或跨午夜点击容易被判成「提前签到」，签了也不计数。手动跑不受这个限制。
 
 cron 按容器时区解释，容器若是 UTC 会差 8 小时，记得 `TZ=Asia/Shanghai`。
 
