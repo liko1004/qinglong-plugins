@@ -25,6 +25,11 @@ cron: 58 7 * * *
   3. 用原生鼠标事件（move → down → up）点一次「立即签到」。
 任一条件不满足，领取接口都会回 710010702，即服务端判定「不可信用户事件」。
 
+点击前还有三道只读关卡，都是为了不把唯一一次提交浪费在错误点击上：
+  · 活动页被弹回 /chat/ 时最多重开一次，仍跳走就停止；
+  · 按钮先按 data-reward-code="daily_signin" 卡片作用域找，卡片缺失才退回文案；
+  · 用 elementFromPoint 确认落点确实属于按钮本身，被浮层挡住就不点。
+
 导航（打开页面、回查）是只读动作，失败按 5/15/30 秒退避重试；领取只提交一次，
 失败不重试 —— 重复提交不解决问题，只会加重风控。
 """
@@ -49,7 +54,9 @@ except ImportError:
     sys.exit(1)
 
 SITE = "豆包"
-ACTIVITY_URL = "https://www.doubao.com/pc/agent-explore"
+# enter_method=fixed_entry 是活动页自己的固定入口参数：带它打开，登录态恢复后
+# 页面不会在 /pc/agent-explore 与 /chat/ 之间来回跳，少一次白跑。
+ACTIVITY_URL = "https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry"
 PROBE_URL = "https://www.doubao.com/"
 DETAIL_BODY = {"campaign_group_code": "pc_incentive_task_mvp_v3"}
 
@@ -304,24 +311,64 @@ def goto_retry(page, url, who, label, timeout, backoff=NAV_BACKOFF,
     raise last
 
 
-def find_checkin_button(page):
-    """找唯一的签到按钮：先按按钮角色，再退回文本。
+BUTTON_JS = """() => {
+    const WANTED = %s;
+    const norm = (s) => (s || '').replace(/\\s/g, '');
+    if (location.origin !== 'https://www.doubao.com'
+        || location.pathname !== '/pc/agent-explore') {
+        return {wrongOrigin: true, href: location.href.slice(0, 120)};
+    }
+    const usable = (el) => !el.disabled
+        && el.getAttribute('aria-disabled') !== 'true'
+        && el.getClientRects().length > 0
+        && getComputedStyle(el).visibility !== 'hidden'
+        && getComputedStyle(el).display !== 'none';
+    const CARDS = '[data-reward-code="daily_signin"]';
 
-    只接受唯一命中；命中多个说明页面结构变了，宁可报错也不猜着点。
-    返回 (locator 或 None, 探测明细)。
+    // 1) 卡片作用域：data-reward-code 是页面自己给的稳定标记，比文案可靠
+    const pool = [];
+    let via = 'card';
+    for (const card of document.querySelectorAll(CARDS)) {
+        for (const el of card.querySelectorAll('button, [role="button"]')) {
+            if (usable(el) && /签到|领取/.test(norm(el.textContent))) pool.push(el);
+        }
+    }
+    // 2) 卡片缺失或卡片内没有可用按钮时，退回全文案精确匹配
+    if (!pool.length) {
+        via = 'label';
+        for (const el of document.querySelectorAll('button, [role="button"]')) {
+            if (usable(el) && WANTED.includes(norm(el.textContent))) pool.push(el);
+        }
+    }
+    if (pool.length !== 1) {
+        return {count: pool.length, via: via, cards: document.querySelectorAll(CARDS).length};
+    }
+    // 3) 落点校验：滚到视口中央再取中心点，确认这个点确实属于按钮本身
+    const el = pool[0];
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    const r = el.getBoundingClientRect();
+    const x = r.x + r.width / 2, y = r.y + r.height / 2;
+    const hit = document.elementFromPoint(x, y);
+    // 只认「按钮自己」或按钮内部的子元素；命中的是别的（浮层、父容器、
+    // pointer-events:none 时透出的底层）都算点不到
+    const onButton = Boolean(hit) && (hit === el || el.contains(hit));
+    return {
+        count: 1, via: via, label: norm(el.textContent).slice(0, 20),
+        x: x, y: y,
+        blocked: !(x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) || !onButton,
+        hit: hit ? (hit.tagName + '.' + String(hit.className || '').slice(0, 40)) : '',
+    };
+}""" % json.dumps(list(CLICK_LABELS), ensure_ascii=False)
+
+
+def probe_button(page):
+    """探查签到按钮的落点，返回 {count, via, x, y, blocked, wrongOrigin...}。
+
+    先按 data-reward-code="daily_signin" 卡片作用域找，卡片缺失或卡片内没有可用
+    按钮时退回「立即签到 / 签到领额度」精确文案。只接受唯一命中：0 个或多个都
+    不点；落点被浮层挡住（elementFromPoint 命中的不是按钮）也不点。
     """
-    tried = []
-    for label in CLICK_LABELS:
-        for by in ("role", "text"):
-            loc = (page.get_by_role("button", name=label, exact=True)
-                   if by == "role" else page.get_by_text(label, exact=True))
-            n = loc.count()
-            tried.append({"label": label, "by": by, "count": n})
-            if n == 1:
-                return loc.first, tried
-            if n > 1:
-                return None, tried
-    return None, tried
+    return page.evaluate(BUTTON_JS) or {}
 
 
 def run_one(browser, raw):
@@ -427,20 +474,45 @@ def run_one(browser, raw):
             return {"status": "已签到", "body": lines(extra)}
 
         # 5) 原生鼠标事件点一次，不重试
-        btn, tried = find_checkin_button(page)
-        if btn is None:
-            save_debug("button", page, {"tried": tried})
-            return {"status": "领取失败",
-                    "err": "找不到唯一的「立即签到」按钮，不做猜测性点击。\n"
-                           "探测结果：%s"
-                           % "，".join("%s/%s=%d" % (t["label"],
-                                                     "按钮" if t["by"] == "role" else "文本",
-                                                     t["count"]) for t in tried)}
+        # 点之前把落点确认干净：被弹回 /chat/ 就重开一次活动页，按钮被浮层挡住
+        # 就等一会儿再探。这些动作都不发领取请求，只有「点」那一下是唯一的。
+        reopened = False
+        spot, probe = None, {}
+        for _ in range(4):
+            probe = probe_button(page)
+            if probe.get("wrongOrigin"):
+                if reopened:
+                    save_debug("bounce", page, {"probe": probe})
+                    return {"status": "环境异常",
+                            "err": "活动页重开一次后仍被弹回（%s），已停止，"
+                                   "没有发出领取请求。请手动打开活动页确认状态。"
+                                   % probe.get("href", "?")}
+                reopened = True
+                print("[%s] 活动页被弹回，重开一次" % who)
+                goto_retry(page, ACTIVITY_URL, who, "重开活动页", 90000)
+                page.wait_for_timeout(6000)
+                continue
+            if probe.get("count") == 1 and not probe.get("blocked"):
+                spot = probe
+                break
+            if (probe.get("count") or 0) > 1:
+                break                       # 多个命中，说明页面变了，不猜
+            page.wait_for_timeout(1500)     # 可能还在渲染，或浮层未散，重探一次
 
-        box = btn.bounding_box()
-        if not box:
-            return {"status": "领取失败", "err": "「立即签到」按钮没有可见区域。"}
-        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        if spot is None:
+            save_debug("button", page, {"probe": probe})
+            if (probe.get("count") or 0) > 1:
+                err = "页面上有 %d 个可用的签到按钮，无法确认点哪个，已停止。" % probe["count"]
+            elif probe.get("blocked"):
+                err = "签到按钮的落点被浮层挡住或不在视口内，点了也是空点，已停止。"
+            else:
+                err = "找不到「立即签到」按钮，不做猜测性点击。"
+            return {"status": "领取失败",
+                    "err": err + "\n探测：%s" % json.dumps(probe, ensure_ascii=False)}
+
+        cx, cy = spot["x"], spot["y"]
+        print("[%s] 落点 (%.0f, %.0f) 来源=%s 文案=%s"
+              % (who, cx, cy, spot.get("via"), spot.get("label")))
 
         hits = []
 
